@@ -40,6 +40,8 @@ from .recommendation_quality import SERVING_GUIDANCE
 from .recommendation_response import prepare_recommendation, public_recommendation_version
 from .schemas import (AnalyzeResponse, DiseaseAnalyzeResponse, DiseasePrediction, DiseaseExplanation, DiseaseRecommendRequest,
                       HealthResponse, ModelInfo, RecommendRequest, RecommendResponse, SkinMetricsResponse, Survey)
+from .skin_appearance import AppearanceInputError
+from .skin_photo_index import PhotoSkinIndex, PhotoSkinIndexModel
 from .skin_regressor import load_skin_regressor
 
 log = logging.getLogger("skincare-ai")
@@ -156,8 +158,15 @@ def create_app(cfg: Settings | None = None, *, disease_classifier_factory=None) 
                                   else Gate(1, cfg.queue_limit))
         if not cfg.internal_token:
             log.warning("AI_INTERNAL_TOKEN 미설정 → 모든 보호 엔드포인트가 401을 반환합니다")
-        yield
-        state.clear()
+        if cfg.skin_index_dir:
+            state["skin_index"] = await run_in_threadpool(PhotoSkinIndexModel, Path(cfg.skin_index_dir))
+            state["skin_index_gate"] = Gate(1, 0)
+        try:
+            yield
+        finally:
+            if "skin_index" in state:
+                await run_in_threadpool(state["skin_index"].close)
+            state.clear()
 
     app = FastAPI(title="Skincare AI Inference Server", version="0.1.0", lifespan=lifespan)
 
@@ -350,9 +359,20 @@ def create_app(cfg: Settings | None = None, *, disease_classifier_factory=None) 
     async def recommend(req: RecommendRequest):
         return await _recommend(req)
 
-    @app.post("/infer/disease", response_model=DiseasePrediction, dependencies=[Depends(auth)])
+    class FrontalPrediction(DiseasePrediction):
+        photo_skin_index: PhotoSkinIndex | None = None
+
+    @app.post("/infer/disease", response_model=FrontalPrediction, dependencies=[Depends(auth)])
     async def disease(image: UploadFile = File(...), include_explanation: bool = Form(False)):
-        return await _disease(await _read_image(image), include_explanation)
+        data = await _read_image(image)
+        prediction = await _disease(data, include_explanation)
+        index = None
+        if "skin_index" in state:
+            try:
+                index = await state["skin_index_gate"].run(state["skin_index"].predict, data, timeout=3)
+            except (AppearanceInputError, AppError, RuntimeError, ValueError) as exc:
+                log.debug("photo_skin_index_unavailable: %s", type(exc).__name__)
+        return FrontalPrediction(**prediction.model_dump(), photo_skin_index=index)
 
     @app.post('/infer/disease-explain', response_model=DiseaseExplanation, dependencies=[Depends(auth)])
     async def disease_explain(image: UploadFile = File(...)):

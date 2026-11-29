@@ -211,6 +211,34 @@ def test_classifier_endpoint_and_invalid_external_output(pipeline):
     assert response.status_code == 422 and not rec.calls
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_photo_score_does_not_change_the_disease_result(monkeypatch, tmp_path, available):
+    class Classifier:
+        def predict(self, data):
+            return prediction()
+
+    class PhotoModel:
+        def predict(self, data):
+            if not available:
+                raise RuntimeError("Photo score unavailable")
+            return main.PhotoSkinIndex(points=0)
+
+        def close(self):
+            pass
+
+    photo_model = PhotoModel()
+    monkeypatch.setattr(main, "PhotoSkinIndexModel", lambda bundle: photo_model)
+    settings = Settings(internal_token=TOKEN, skin_index_dir=str(tmp_path), rec_backend="mock",
+                        skin_backend="stub", rec_evidence_mode="off")
+    with TestClient(main.create_app(settings, disease_classifier_factory=Classifier)) as client:
+        response = client.post("/infer/disease", headers=HEADERS,
+                               files={"image": ("x.png", IMAGE, "image/png")})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["label_en"] == "atopic"
+    assert body["photo_skin_index"] == ({"points": 0, "version": "aihub-71645-cheek-r2-v1"} if available else None)
+
+
 def test_disabled_classifier_is_not_faked():
     with TestClient(main.create_app(Settings(internal_token=TOKEN, rec_backend="mock", skin_backend="stub",
                                                disease_backend="disabled"))) as client:

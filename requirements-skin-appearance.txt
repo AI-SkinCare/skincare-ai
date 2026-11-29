@@ -1,0 +1,3 @@
+# Optional dependencies for SKIN_APPEARANCE_DIR and SKIN_INDEX_DIR. Use the existing PyTorch and torchvision environment.
+mediapipe==1.2.3
+opencv-contrib-python==5.1.0.95
